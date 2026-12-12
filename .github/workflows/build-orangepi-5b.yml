@@ -2,6 +2,11 @@ name: Build ImmortalWrt Orange Pi 5B
 
 on:
   workflow_dispatch:
+    inputs:
+      plugins:
+        description: Include networking and LuCI add-ons
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +21,8 @@ jobs:
     timeout-minutes: 45
     env:
       IMMORTALWRT_VERSION: 25.12.2
+      WITH_PLUGINS: ${{ inputs.plugins }}
+      IMAGEBUILDER_SHA256: a8c1ffda15e7d79854ff4afd711da3e7224e84945c79f03d80fc6cf48727cb9c
       ROOTFS_SHA256: 45b99a5ae925f42ba32102afe654d748869a298eed2dbd8065d6f15f7ec0c806
       PACKER_COMMIT: 57230c295951abe0f0cf93e1c9df08e392f6346a
       KERNEL_VERSION: 6.18.66
@@ -27,8 +34,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            btrfs-progs curl device-tree-compiler dosfstools e2fsprogs fdisk git jq \
-            parted pigz rsync uuid-runtime xxd xz-utils zstd
+            btrfs-progs build-essential curl device-tree-compiler dosfstools e2fsprogs fdisk \
+            file gawk gettext git jq parted pigz python3 rsync unzip uuid-runtime wget xxd xz-utils zstd
 
       - name: Fetch and verify packaging inputs
         shell: bash
@@ -41,8 +48,29 @@ jobs:
           rootfs="immortalwrt-${IMMORTALWRT_VERSION}-armsr-armv8-generic-targz-rootfs.tar.gz"
           target_url="https://downloads.immortalwrt.org/releases/$IMMORTALWRT_VERSION/targets/armsr/armv8"
           mkdir -p packer/openwrt-armsr
-          curl -fsSL --retry 4 --max-time 180 "$target_url/$rootfs" -o "packer/openwrt-armsr/$rootfs"
-          printf '%s  %s\n' "$ROOTFS_SHA256" "packer/openwrt-armsr/$rootfs" | sha256sum -c -
+          if [[ "$WITH_PLUGINS" == true ]]; then
+            archive="immortalwrt-imagebuilder-${IMMORTALWRT_VERSION}-armsr-armv8.Linux-x86_64.tar.zst"
+            curl -fsSL --retry 4 --max-time 300 "$target_url/$archive" -o "$RUNNER_TEMP/$archive"
+            printf '%s  %s\n' "$IMAGEBUILDER_SHA256" "$RUNNER_TEMP/$archive" | sha256sum -c -
+            mkdir -p "$RUNNER_TEMP/imagebuilder" "$RUNNER_TEMP/arm64-output"
+            tar --zstd --extract --file="$RUNNER_TEMP/$archive" --strip-components=1 -C "$RUNNER_TEMP/imagebuilder"
+            packages=(
+              -dnsmasq dnsmasq-full luci-app-passwall luci-i18n-passwall-zh-cn sing-box xray-core
+              shadowsocks-rust-sslocal shadowsocks-rust-ssserver hysteria shadow-tls v2ray-geoip v2ray-geosite
+              luci-app-pbr luci-app-qos luci-app-upnp luci-app-cloudflared luci-theme-material
+            )
+            make -C "$RUNNER_TEMP/imagebuilder" image PROFILE=generic PACKAGES="${packages[*]}" \
+              BIN_DIR="$RUNNER_TEMP/arm64-output"
+            shopt -s failglob
+            cp "$RUNNER_TEMP/arm64-output/$rootfs" "packer/openwrt-armsr/$rootfs"
+            cp "$RUNNER_TEMP"/arm64-output/*.manifest "$RUNNER_TEMP/arm64-packages.manifest"
+            for package in "${packages[@]}"; do
+              [[ "$package" == -* ]] || grep -F -- "$package - " "$RUNNER_TEMP/arm64-packages.manifest"
+            done
+          else
+            curl -fsSL --retry 4 --max-time 180 "$target_url/$rootfs" -o "packer/openwrt-armsr/$rootfs"
+            printf '%s  %s\n' "$ROOTFS_SHA256" "packer/openwrt-armsr/$rootfs" | sha256sum -c -
+          fi
 
           kernel_dir=packer/make-openwrt/kernel/stable
           kernel_archive="$RUNNER_TEMP/$KERNEL_VERSION.tar.gz"
@@ -83,17 +111,32 @@ jobs:
           ' "$RUNNER_TEMP/firmware/partitions.json"
           test "$(blkid -p -s TYPE -o value -O "$((16 * 1024 * 1024))" "$image")" = ext4
           test "$(blkid -p -s TYPE -o value -O "$(((16 + BOOT_MIB) * 1024 * 1024))" "$image")" = btrfs
+          if [[ "$WITH_PLUGINS" == true ]]; then
+            # Inspect the packed root filesystem after the board packer has installed its kernel.
+            root_mount=$(mktemp -d "$RUNNER_TEMP/rootfs.XXXXXXXX")
+            loop=$(sudo losetup --find --show --read-only --offset "$(((16 + BOOT_MIB) * 1024 * 1024))" "$image")
+            trap 'sudo umount "$root_mount" 2>/dev/null || true; sudo losetup --detach "$loop"; rmdir "$root_mount"' EXIT
+            sudo mount -t btrfs -o ro,nologreplay "$loop" "$root_mount"
+            sudo test -x "$root_mount/usr/bin/sing-box"
+            sudo test -x "$root_mount/usr/bin/xray"
+            sudo test -d "$root_mount/usr/share/passwall"
+            sudo umount "$root_mount"
+            sudo losetup --detach "$loop"
+            rmdir "$root_mount"
+            trap - EXIT
+            cp "$RUNNER_TEMP/arm64-packages.manifest" "$RUNNER_TEMP/firmware/"
+          fi
           rm -- "$image"
 
           cp -- "${images[0]}" "$RUNNER_TEMP/firmware/"
           cd "$RUNNER_TEMP/firmware"
-          sha256sum -- *.img.gz partitions.json > SHA256SUMS
+          sha256sum -- * > SHA256SUMS
           sha256sum -c SHA256SUMS
 
       - name: Upload Orange Pi 5B firmware
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: immortalwrt-orangepi-5b
+          name: ${{ inputs.plugins && 'immortalwrt-orangepi-5b-plugins' || 'immortalwrt-orangepi-5b' }}
           path: ${{ runner.temp }}/firmware/
           if-no-files-found: error
           compression-level: 0
