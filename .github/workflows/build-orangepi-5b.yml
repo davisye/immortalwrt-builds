@@ -117,9 +117,10 @@ jobs:
           if [[ "$WITH_PLUGINS" == true ]]; then
             # Inspect the packed root filesystem after the board packer has installed its kernel.
             root_mount=$(mktemp -d "$RUNNER_TEMP/rootfs.XXXXXXXX")
-            loop=$(sudo losetup --find --show --read-only --offset "$(((16 + BOOT_MIB) * 1024 * 1024))" "$image")
+            loop=$(sudo losetup --find --show --read-only --partscan "$image")
             trap 'sudo umount "$root_mount" 2>/dev/null || true; sudo losetup --detach "$loop"; rmdir "$root_mount"' EXIT
-            sudo mount -t btrfs -o ro,nologreplay "$loop" "$root_mount"
+            sudo udevadm settle
+            sudo mount -t btrfs -o ro "${loop}p2" "$root_mount"
             sudo test -x "$root_mount/usr/bin/sing-box"
             sudo test -x "$root_mount/usr/bin/xray"
             sudo test -d "$root_mount/usr/share/passwall"
