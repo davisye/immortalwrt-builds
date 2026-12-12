@@ -1,0 +1,104 @@
+name: Build stable ImmortalWrt x86-64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: immortalwrt-x86-64-stable
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      IMMORTALWRT_VERSION: 25.12.2
+      IMAGEBUILDER_SHA256: b9b290f5ef60a22bccd5bdca9c1e7523b8fc84e60462afbf550e20db94acf2c6
+      BOOT_MIB: 128
+      ROOT_MIB: 2048
+    steps:
+      - name: Install ImageBuilder and disk verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl fdisk file gawk gettext jq python3 qemu-utils rsync unzip wget xxd zstd
+
+      - name: Assemble x86-64 UEFI firmware
+        shell: bash
+        run: |
+          archive="immortalwrt-imagebuilder-${IMMORTALWRT_VERSION}-x86-64.Linux-x86_64.tar.zst"
+          url="https://downloads.immortalwrt.org/releases/$IMMORTALWRT_VERSION/targets/x86/64/$archive"
+          curl -fsSL --retry 3 --max-time 300 "$url" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' "$IMAGEBUILDER_SHA256" "$RUNNER_TEMP/$archive" | sha256sum -c -
+          builder="$RUNNER_TEMP/imagebuilder"
+          mkdir -p "$builder" "$RUNNER_TEMP/images"
+          tar --zstd --extract --file="$RUNNER_TEMP/$archive" --strip-components=1 -C "$builder"
+
+          sed -Ei 's/^(CONFIG_(GRUB_IMAGES|ISO_IMAGES|TARGET_ROOTFS_SQUASHFS|TARGET_ROOTFS_TARGZ|QCOW2_IMAGES|VMDK_IMAGES|VDI_IMAGES|VHDX_IMAGES))=y$/# \1 is not set/' "$builder/.config"
+          sed -Ei "s/^CONFIG_TARGET_KERNEL_PARTSIZE=.*/CONFIG_TARGET_KERNEL_PARTSIZE=$BOOT_MIB/" "$builder/.config"
+          grep -Fx "CONFIG_TARGET_KERNEL_PARTSIZE=$BOOT_MIB" "$builder/.config"
+
+          packages=(
+            -dnsmasq dnsmasq-full luci-app-passwall luci-i18n-passwall-zh-cn sing-box xray-core
+            shadowsocks-rust-sslocal shadowsocks-rust-ssserver hysteria shadow-tls v2ray-geoip v2ray-geosite
+            luci-app-pbr luci-app-qos luci-app-upnp luci-app-cloudflared luci-theme-material
+          )
+          make -C "$builder" image PROFILE=generic PACKAGES="${packages[*]}" \
+            ROOTFS_PARTSIZE="$ROOT_MIB" BIN_DIR="$RUNNER_TEMP/images"
+          shopt -s failglob
+          for package in "${packages[@]}"; do
+            [[ "$package" == -* ]] || awk -v name="$package" '$1 == name {found=1; print} END {exit !found}' "$RUNNER_TEMP"/images/*.manifest
+          done
+
+      - name: Verify EFI image and create compressed QCOW2
+        shell: bash
+        working-directory: ${{ runner.temp }}/images
+        run: |
+          shopt -s failglob
+          images=(*-ext4-combined-efi.img.gz)
+          test "${#images[@]}" -eq 1
+          image="${images[0]}"
+          raw="$RUNNER_TEMP/x86-64.raw"
+          mkdir -p "$RUNNER_TEMP/firmware"
+          # The last bytes of the .img.gz contain OpenWrt sysupgrade metadata.
+          python3 - "$image" <<'PY' | dd of="$raw" bs=1M iflag=fullblock conv=sparse status=none
+          import sys
+          import zlib
+
+          gzip_member = zlib.decompressobj(wbits=31)
+          with open(sys.argv[1], "rb") as image:
+              for block in iter(lambda: image.read(65536), b""):
+                  while block and not gzip_member.eof:
+                      sys.stdout.buffer.write(gzip_member.decompress(block, max_length=1024 * 1024))
+                      block = gzip_member.unconsumed_tail
+                  if gzip_member.eof:
+                      break
+          if not gzip_member.eof:
+              raise SystemExit("Truncated gzip image")
+          PY
+          sfdisk --json "$raw" | tee "$RUNNER_TEMP/firmware/partitions.json"
+          jq -e --argjson boot "$BOOT_MIB" --argjson root "$ROOT_MIB" '
+            .partitiontable as $table
+            | $table.label == "gpt" and $table.sectorsize == 512
+              and $table.partitions[0].size >= ($boot * 2048)
+              and $table.partitions[1].size >= ($root * 2048)
+          ' "$RUNNER_TEMP/firmware/partitions.json"
+          qcow="$RUNNER_TEMP/firmware/${image%.img.gz}.qcow2"
+          qemu-img convert -f raw -O qcow2 -c "$raw" "$qcow"
+          qemu-img check "$qcow"
+          cp "$image" ./*.manifest "$RUNNER_TEMP/firmware/"
+          cd "$RUNNER_TEMP/firmware"
+          sha256sum -- * > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Upload stable EFI firmware
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: immortalwrt-x86-64-25.12.2-efi
+          path: ${{ runner.temp }}/firmware/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

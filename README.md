@@ -4,6 +4,7 @@ Start either job with **Run workflow** in GitHub Actions.
 
 | Target | Workflow | Boot | Root |
 | --- | --- | --- | --- |
+| PVE x86-64 UEFI (stable) | [Build stable x86-64](../../actions/workflows/build-x86-stable.yml) | 128 MiB | 2 GiB ext4 |
 | PVE x86-64 UEFI | [Build x86-64](../../actions/workflows/build-x86.yml) | 128 MiB | 2 GiB ext4 |
 | Orange Pi 5B | [Build Orange Pi 5B](../../actions/workflows/build-orangepi-5b.yml) | 512 MiB | 2 GiB Btrfs |
 
