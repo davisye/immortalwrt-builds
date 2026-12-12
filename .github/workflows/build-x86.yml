@@ -38,16 +38,19 @@ jobs:
           git -C upstream checkout --detach FETCH_HEAD
           test "$(git -C upstream rev-parse HEAD)" = "$SOURCE_COMMIT"
           cp configs/feeds.conf upstream/feeds.conf
-          cp configs/x86-64.config upstream/.config
           cd upstream
           ./scripts/feeds update -a
           while read -r method name ref; do
             test "$(git -C "feeds/$name" rev-parse HEAD)" = "${ref##*^}"
           done < feeds.conf
           ./scripts/feeds install -a
+          cp ../configs/x86-64.config .config
           make defconfig
           for symbol in TARGET_x86_64_DEVICE_generic GRUB_EFI_IMAGES QCOW2_IMAGES TARGET_ROOTFS_EXT4FS PACKAGE_luci-app-passwall PACKAGE_sing-box PACKAGE_xray-core; do
-            grep -Fx "CONFIG_${symbol}=y" .config
+            if ! grep -Fx "CONFIG_${symbol}=y" .config; then
+              echo "::error::Required setting CONFIG_${symbol}=y was dropped by make defconfig"
+              exit 1
+            fi
           done
 
       - name: Download sources and compile firmware
