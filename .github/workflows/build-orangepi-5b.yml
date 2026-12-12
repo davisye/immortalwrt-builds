@@ -54,6 +54,9 @@ jobs:
             printf '%s  %s\n' "$IMAGEBUILDER_SHA256" "$RUNNER_TEMP/$archive" | sha256sum -c -
             mkdir -p "$RUNNER_TEMP/imagebuilder" "$RUNNER_TEMP/arm64-output"
             tar --zstd --extract --file="$RUNNER_TEMP/$archive" --strip-components=1 -C "$RUNNER_TEMP/imagebuilder"
+            # Only the rootfs archive is needed for Rockchip packaging.
+            sed -Ei 's/^(CONFIG_(TARGET_ROOTFS_(EXT4FS|SQUASHFS|CPIOGZ)|QCOW2_IMAGES|VMDK_IMAGES|VDI_IMAGES|VHDX_IMAGES))=y$/# \1 is not set/' \
+              "$RUNNER_TEMP/imagebuilder/.config"
             packages=(
               -dnsmasq dnsmasq-full luci-app-passwall luci-i18n-passwall-zh-cn sing-box xray-core
               shadowsocks-rust-sslocal shadowsocks-rust-ssserver hysteria shadow-tls v2ray-geoip v2ray-geosite
