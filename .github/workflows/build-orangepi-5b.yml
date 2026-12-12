@@ -68,15 +68,18 @@ jobs:
 
           image="$RUNNER_TEMP/orangepi-5b.img"
           gzip -dc -- "${images[0]}" | dd of="$image" bs=1M conv=sparse status=none
-          sfdisk --json "$image" > "$RUNNER_TEMP/firmware/partitions.json"
+          sfdisk --json "$image" | tee "$RUNNER_TEMP/firmware/partitions.json"
+          # The packer aligns partition ends down by up to one MiB.
           jq -e --argjson boot "$BOOT_MIB" --argjson root "$ROOT_MIB" '
             .partitiontable as $table
             | $table.sectorsize == 512 and $table.label == "gpt"
               and ($table.partitions | length == 2)
               and $table.partitions[0].start == (16 * 2048)
               and $table.partitions[0].size >= (($boot - 1) * 2048)
+              and $table.partitions[0].size <= ($boot * 2048)
               and $table.partitions[1].start == ((16 + $boot) * 2048)
-              and $table.partitions[1].size > (($root - 1) * 2048)
+              and $table.partitions[1].size >= (($root - 1) * 2048)
+              and $table.partitions[1].size <= ($root * 2048)
           ' "$RUNNER_TEMP/firmware/partitions.json"
           test "$(blkid -p -s TYPE -o value -O "$((16 * 1024 * 1024))" "$image")" = ext4
           test "$(blkid -p -s TYPE -o value -O "$(((16 + BOOT_MIB) * 1024 * 1024))" "$image")" = btrfs
