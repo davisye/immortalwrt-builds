@@ -1,0 +1,82 @@
+name: Build ImmortalWrt x86-64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: immortalwrt-x86-64
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      SOURCE_COMMIT: 0c88a7e35c783f019951c6e000c19e4038051a8b
+    steps:
+      - name: Check out build recipes
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Prepare the build runner
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++-multilib gcc-multilib gawk gettext git \
+            libelf-dev libncurses-dev libssl-dev python3-dev python3-setuptools python3-pyelftools \
+            swig rsync file curl wget unzip zlib1g-dev zstd time xxd qemu-utils
+          df -h .
+
+      - name: Configure source and feeds
+        run: |
+          git init upstream
+          git -C upstream fetch --depth 1 https://github.com/immortalwrt/immortalwrt.git "$SOURCE_COMMIT"
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "$SOURCE_COMMIT"
+          cp configs/feeds.conf upstream/feeds.conf
+          cp configs/x86-64.config upstream/.config
+          cd upstream
+          ./scripts/feeds update -a
+          while read -r method name ref; do
+            test "$(git -C "feeds/$name" rev-parse HEAD)" = "${ref##*^}"
+          done < feeds.conf
+          ./scripts/feeds install -a
+          make defconfig
+          for symbol in TARGET_x86_64_DEVICE_generic GRUB_EFI_IMAGES QCOW2_IMAGES TARGET_ROOTFS_EXT4FS PACKAGE_luci-app-passwall PACKAGE_sing-box PACKAGE_xray-core; do
+            grep -Fx "CONFIG_${symbol}=y" .config
+          done
+
+      - name: Download sources and compile firmware
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          make -j8 download
+          df -h .
+          make -j"$(nproc)" V=s 2>&1 | tee "$RUNNER_TEMP/immortalwrt-build.log"
+          df -h .
+
+      - name: Verify and collect firmware
+        working-directory: upstream/bin/targets/x86/64
+        run: |
+          shopt -s failglob
+          mkdir -p "$RUNNER_TEMP/firmware"
+          gzip -t ./*-ext4-combined-efi.img.gz
+          qemu-img check ./*-ext4-combined-efi.qcow2
+          cp ./*-ext4-combined-efi.img.gz ./*-ext4-combined-efi.qcow2 ./*.manifest \
+            config.buildinfo feeds.buildinfo version.buildinfo "$RUNNER_TEMP/firmware/"
+          cd "$RUNNER_TEMP/firmware"
+          sha256sum -- * > SHA256SUMS
+          sha256sum --check SHA256SUMS
+
+      - name: Upload EFI firmware
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: immortalwrt-x86-64-efi
+          path: ${{ runner.temp }}/firmware/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
