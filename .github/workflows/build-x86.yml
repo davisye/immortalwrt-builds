@@ -8,6 +8,7 @@ permissions:
 
 concurrency:
   group: immortalwrt-x86-64
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -67,7 +68,9 @@ jobs:
         run: |
           shopt -s failglob
           mkdir -p "$RUNNER_TEMP/firmware"
-          gzip -t ./*-ext4-combined-efi.img.gz
+          # ImmortalWrt appends sysupgrade metadata after the gzip member.
+          python3 -c 'import pathlib, sys, zlib; zlib.decompress(pathlib.Path(sys.argv[1]).read_bytes(), wbits=31)' \
+            ./*-ext4-combined-efi.img.gz
           qemu-img check ./*-ext4-combined-efi.qcow2
           cp ./*-ext4-combined-efi.img.gz ./*-ext4-combined-efi.qcow2 ./*.manifest \
             config.buildinfo feeds.buildinfo version.buildinfo "$RUNNER_TEMP/firmware/"
