@@ -1,7 +1,12 @@
 # ImmortalWrt firmware builds
 
-[GitHub Actions](../../actions/workflows/build-x86.yml) builds firmware for x86-64 virtual machines using UEFI, including Proxmox VE guests. Start a build with **Run workflow**. Successful runs publish an artifact containing the compressed EFI disk image, a QCOW2 image, a package manifest and SHA-256 checksums.
+Start either job with **Run workflow** in GitHub Actions.
 
-The first workflow reproduces a historical ImmortalWrt 25.12 development snapshot with pinned source and feed commits. It is intended for build validation on a test VM. Treat a move to a stable ImmortalWrt release as a separate change.
+| Target | Workflow | Boot | Root |
+| --- | --- | --- | --- |
+| PVE x86-64 UEFI | [Build x86-64](../../actions/workflows/build-x86.yml) | 128 MiB | 2 GiB ext4 |
+| Orange Pi 5B | [Build Orange Pi 5B](../../actions/workflows/build-orangepi-5b.yml) | 512 MiB | 2 GiB Btrfs |
 
-Orange Pi 5B will use a separate board-specific workflow.
+The x86 job builds a historical ImmortalWrt 25.12 development snapshot from pinned source and feeds. It publishes the EFI disk image, QCOW2, the package manifest and SHA-256 checksums. Test it in a separate VM before using it on an existing router.
+
+The Orange Pi 5B job uses the official ImmortalWrt 25.12.2 ARM64 rootfs and the ophub board packer. It publishes a compressed image, its GPT partition table and SHA-256 checksums. The build is a board bring-up image with the base package set. Test it on microSD before installing it to eMMC.

@@ -1,0 +1,97 @@
+name: Build ImmortalWrt Orange Pi 5B
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: immortalwrt-orangepi-5b
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      IMMORTALWRT_VERSION: 25.12.2
+      ROOTFS_SHA256: 45b99a5ae925f42ba32102afe654d748869a298eed2dbd8065d6f15f7ec0c806
+      PACKER_COMMIT: 57230c295951abe0f0cf93e1c9df08e392f6346a
+      KERNEL_VERSION: 6.18.66
+      KERNEL_SHA256: 9af7b0fba39923d59ecaf9b646b3999470e95a058d6e54e1246eaf20963782a7
+      BOOT_MIB: 512
+      ROOT_MIB: 2048
+    steps:
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            btrfs-progs curl device-tree-compiler dosfstools e2fsprogs fdisk git jq \
+            parted pigz rsync uuid-runtime xxd xz-utils zstd
+
+      - name: Fetch and verify packaging inputs
+        shell: bash
+        run: |
+          git init packer
+          git -C packer fetch --depth 1 https://github.com/ophub/amlogic-s9xxx-openwrt.git "$PACKER_COMMIT"
+          git -C packer checkout --detach FETCH_HEAD
+          test "$(git -C packer rev-parse HEAD)" = "$PACKER_COMMIT"
+
+          rootfs="immortalwrt-${IMMORTALWRT_VERSION}-armsr-armv8-generic-targz-rootfs.tar.gz"
+          target_url="https://downloads.immortalwrt.org/releases/$IMMORTALWRT_VERSION/targets/armsr/armv8"
+          mkdir -p packer/openwrt-armsr
+          curl -fsSL --retry 4 --max-time 180 "$target_url/$rootfs" -o "packer/openwrt-armsr/$rootfs"
+          printf '%s  %s\n' "$ROOTFS_SHA256" "packer/openwrt-armsr/$rootfs" | sha256sum -c -
+
+          kernel_dir=packer/make-openwrt/kernel/stable
+          kernel_archive="$RUNNER_TEMP/$KERNEL_VERSION.tar.gz"
+          mkdir -p "$kernel_dir"
+          curl -fsSL --retry 4 --max-time 240 \
+            "https://github.com/ophub/kernel/releases/download/kernel_stable/$KERNEL_VERSION.tar.gz" \
+            -o "$kernel_archive"
+          printf '%s  %s\n' "$KERNEL_SHA256" "$kernel_archive" | sha256sum -c -
+          tar --no-same-owner -xzf "$kernel_archive" -C "$kernel_dir"
+          test -d "$kernel_dir/$KERNEL_VERSION"
+
+      - name: Package Orange Pi 5B firmware
+        working-directory: packer
+        run: sudo ./remake -b orangepi-5b -u stable -k "$KERNEL_VERSION" -a false -s "$BOOT_MIB/$ROOT_MIB"
+
+      - name: Verify and collect board image
+        shell: bash
+        run: |
+          shopt -s failglob
+          images=(packer/openwrt/out/*_orangepi-5b_*.img.gz)
+          test "${#images[@]}" -eq 1
+          mkdir -p "$RUNNER_TEMP/firmware"
+
+          image="$RUNNER_TEMP/orangepi-5b.img"
+          gzip -dc -- "${images[0]}" | dd of="$image" bs=1M conv=sparse status=none
+          sfdisk --json "$image" > "$RUNNER_TEMP/firmware/partitions.json"
+          jq -e --argjson boot "$BOOT_MIB" --argjson root "$ROOT_MIB" '
+            .partitiontable as $table
+            | $table.sectorsize == 512 and $table.label == "gpt"
+              and ($table.partitions | length == 2)
+              and $table.partitions[0].start == (16 * 2048)
+              and $table.partitions[0].size >= (($boot - 1) * 2048)
+              and $table.partitions[1].start == ((16 + $boot) * 2048)
+              and $table.partitions[1].size > (($root - 1) * 2048)
+          ' "$RUNNER_TEMP/firmware/partitions.json"
+          test "$(blkid -p -s TYPE -o value -O "$((16 * 1024 * 1024))" "$image")" = ext4
+          test "$(blkid -p -s TYPE -o value -O "$(((16 + BOOT_MIB) * 1024 * 1024))" "$image")" = btrfs
+          rm -- "$image"
+
+          cp -- "${images[0]}" "$RUNNER_TEMP/firmware/"
+          cd "$RUNNER_TEMP/firmware"
+          sha256sum -- *.img.gz partitions.json > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Upload Orange Pi 5B firmware
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: immortalwrt-orangepi-5b
+          path: ${{ runner.temp }}/firmware/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
