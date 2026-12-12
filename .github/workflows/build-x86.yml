@@ -52,6 +52,9 @@ jobs:
           ./scripts/feeds install -a
           cp ../configs/x86-64.config .config
           make defconfig
+          while IFS= read -r partition; do
+            grep -Fx "$partition" .config
+          done < <(grep -E '^CONFIG_TARGET_(KERNEL|ROOTFS)_PARTSIZE=' ../configs/x86-64.config)
           for symbol in TARGET_x86_64_DEVICE_generic GRUB_EFI_IMAGES QCOW2_IMAGES TARGET_ROOTFS_EXT4FS PACKAGE_luci-app-passwall PACKAGE_sing-box PACKAGE_xray-core; do
             if ! grep -Fx "CONFIG_${symbol}=y" .config; then
               echo "::error::Required setting CONFIG_${symbol}=y was dropped by make defconfig"
@@ -74,8 +77,21 @@ jobs:
           shopt -s failglob
           mkdir -p "$RUNNER_TEMP/firmware"
           # ImmortalWrt appends sysupgrade metadata after the gzip member.
-          python3 -c 'import pathlib, sys, zlib; zlib.decompress(pathlib.Path(sys.argv[1]).read_bytes(), wbits=31)' \
-            ./*-ext4-combined-efi.img.gz
+          python3 - ./*-ext4-combined-efi.img.gz <<'PY'
+          import sys
+          import zlib
+
+          gzip_member = zlib.decompressobj(wbits=31)
+          with open(sys.argv[1], "rb") as image:
+              for block in iter(lambda: image.read(65536), b""):
+                  while block and not gzip_member.eof:
+                      gzip_member.decompress(block, max_length=1024 * 1024)
+                      block = gzip_member.unconsumed_tail
+                  if gzip_member.eof:
+                      break
+          if not gzip_member.eof:
+              raise SystemExit("Truncated gzip image")
+          PY
           qemu-img check ./*-ext4-combined-efi.qcow2
           cp ./*-ext4-combined-efi.img.gz ./*-ext4-combined-efi.qcow2 ./*.manifest \
             config.buildinfo feeds.buildinfo version.buildinfo "$RUNNER_TEMP/firmware/"
